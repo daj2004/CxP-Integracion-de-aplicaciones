@@ -144,7 +144,7 @@ class Session(BaseModel):
 
 @app.post('/api/login', response_model=Session)
 def login(body: Login):
-    if not ADMIN_USER or not ADMIN_PASSWORD or not (hmac.compare_digest(body.username.encode(), ADMIN_USER.encode()) and hmac.compare_digest(body.password.encode(), ADMIN_PASSWORD.encode())):
+    if not ADMIN_USER or not ADMIN_PASSWORD or not (hmac.compare_digest(body.username.strip().casefold().encode(), ADMIN_USER.casefold().encode()) and hmac.compare_digest(body.password.encode(), ADMIN_PASSWORD.encode())):
         raise HTTPException(401, 'Usuario o contraseña incorrectos.')
     payload = base64.urlsafe_b64encode(json.dumps({'sub': ADMIN_USER, 'exp': int(time.time()) + 3600}).encode()).decode()
     signature = hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
