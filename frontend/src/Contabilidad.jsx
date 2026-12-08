@@ -4,6 +4,8 @@ export default function Contabilidad({api, money}) {
   const [desde, setDesde] = useState('');
   const [hasta, setHasta] = useState('');
   const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [revision, reload] = useState(0);
@@ -11,12 +13,15 @@ export default function Contabilidad({api, money}) {
   useEffect(() => {
     let current = true;
     setRows([]);
+    setLoadError('');
+    setLoading(!invalid);
     if (!invalid) {
       const params = new URLSearchParams();
       if (desde) params.set('desde', desde);
       if (hasta) params.set('hasta', hasta);
       api('contabilidad?' + params).then(data => {if (current) setRows(data);})
-        .catch(e => {if (current) setMessage(e.message);});
+        .catch(e => {if (current) setLoadError(e.message);})
+        .finally(() => {if (current) setLoading(false);});
     }
     return () => {current = false;};
   }, [api, desde, hasta, invalid, revision]);
@@ -39,18 +44,43 @@ export default function Contabilidad({api, money}) {
     }
   }
 
-  return <section className="records">
-    <h2>Pagos a proveedores</h2>
-    <div className="filters">
-      <label>Fecha desde<input disabled={busy} type="date" value={desde} onChange={e => setDesde(e.target.value)}/></label>
-      <label>Fecha hasta<input disabled={busy} type="date" value={hasta} onChange={e => setHasta(e.target.value)}/></label>
+  const pending = rows.filter(row => !row.id_asiento && !row.iniciado).length;
+  const emptyMessage = invalid ? 'Corrige el rango para consultar los pagos.'
+    : loading ? 'Cargando pagos?' : 'No hay pagos para mostrar.';
+
+  return <section className="records accounting" aria-labelledby="accounting-title">
+    <div className="records-head">
+      <h2 id="accounting-title">Pagos a proveedores</h2>
+      {!loading && !loadError && !invalid && <span>{rows.length} {rows.length === 1 ? 'pago' : 'pagos'}</span>}
     </div>
-    {invalid && <p className="error">Revisa el rango de fechas.</p>}
-    <div className="table-wrap"><table><thead><tr>
-      {['Id. transacción','Descripción','Fecha del documento','Monto','Id. asiento'].map(h => <th key={h}>{h}</th>)}
-    </tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.id}</td><td>{r.descripcion}</td><td>{r.fecha_documento}</td><td>{money(r.monto)}</td><td>{r.id_asiento || (r.iniciado ? 'Sin confirmación' : 'Pendiente')}</td></tr>)}</tbody></table></div>
-    {!rows.length && !invalid && <p>No hay pagos para mostrar.</p>}
-    <button className="primary" disabled={busy || invalid || !rows.some(r => !r.id_asiento && !r.iniciado)} onClick={post}>{busy ? 'Enviando…' : 'Contabilizar pendientes del rango'}</button>
-    {message && <p role="status">{message}</p>}
+    <div className="filters accounting-filters">
+      <label>Fecha desde<input disabled={busy} type="date" value={desde} onChange={e => setDesde(e.target.value)}/></label>
+      <label>Fecha hasta<input disabled={busy} type="date" min={desde || undefined} value={hasta} onChange={e => setHasta(e.target.value)}/></label>
+      {(desde || hasta) && <button type="button" disabled={busy} onClick={() => {setDesde(''); setHasta('');}}>Limpiar fechas</button>}
+    </div>
+    {invalid && <p className="error accounting-message" role="alert">La fecha desde no puede ser posterior a la fecha hasta.</p>}
+    {loadError ? <p className="error accounting-message" role="alert">{loadError}</p>
+      : <div className="table-wrap" aria-busy={loading || busy}>
+        <table>
+          <thead><tr><th scope="col">Id. transacci?n</th><th scope="col">Descripci?n</th>
+            <th scope="col">Fecha del documento</th><th scope="col">Monto</th><th scope="col">Id. de asiento</th>
+          </tr></thead>
+          <tbody>{rows.map(row => <tr key={row.id}>
+            <td>{row.id}</td><td>{row.descripcion}</td><td>{row.fecha_documento}</td>
+            <td className="amount">{money(row.monto)}</td>
+            <td><span className={`badge ${row.id_asiento ? 'active' : 'pending'}`}>
+              {row.id_asiento ? `#${row.id_asiento}` : row.iniciado ? 'Sin confirmaci?n' : 'Pendiente'}
+            </span></td>
+          </tr>)}</tbody>
+        </table>
+        {!rows.length && <p className="accounting-empty" role="status">{emptyMessage}</p>}
+      </div>}
+    <div className="accounting-footer">
+      <span>{pending} {pending === 1 ? 'pago pendiente de contabilizar' : 'pagos pendientes de contabilizar'}</span>
+      <button className="primary" type="button" disabled={busy || loading || invalid || !pending} onClick={post}>
+        {busy ? 'Enviando?' : 'Contabilizar pendientes'}
+      </button>
+    </div>
+    {message && <p className="accounting-message" role="status">{message}</p>}
   </section>;
 }

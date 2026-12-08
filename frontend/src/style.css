@@ -37,3 +37,39 @@
   background: var(--action-hover);
   border-color: var(--action-text);
 }
+
+.accounting .accounting-filters {
+  justify-content: start;
+  align-items: end;
+  grid-template-columns: repeat(2, minmax(0, 210px)) auto;
+}
+.accounting-filters label { flex: 0 1 210px; }
+.accounting-filters button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #cedcd4;
+  border-radius: 8px;
+  color: #285144;
+}
+.accounting-filters button:hover { background: #edf4ef; }
+.accounting table { min-width: 640px; }
+.accounting th:nth-child(4), .accounting td:nth-child(4) { text-align: right; }
+.accounting th:last-child, .accounting td:last-child { text-align: center; }
+.accounting .amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.accounting-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 24px;
+  border-top: 1px solid #e6ebe7;
+  background: #f8faf8;
+}
+.accounting-empty { margin: 0; padding: 28px 24px; text-align: center; }
+.accounting-message { margin: 0; padding: 12px 24px; }
+@media (max-width: 620px) {
+  .accounting .accounting-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .accounting-footer { padding: 16px; }
+  .accounting-footer button { width: 100%; }
+}
