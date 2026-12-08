@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -19,14 +20,50 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 
 from backend.validators import validate_identity
 
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
 DB_PATH = Path(os.getenv('DATABASE_PATH') or Path(__file__).parent / 'data' / 'operativa.sqlite3')
 SECRET = os.getenv('AUTH_SECRET', '') or secrets.token_hex(32)
 ADMIN_USER = os.getenv('ADMIN_USER', '').strip()
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', '')
 
 
+class PostgresConnection:
+    def __init__(self, db):
+        self.db = db
+
+    def execute(self, sql, params=()):
+        if sql == 'BEGIN IMMEDIATE':
+            # Serializa la edición y el inicio de un envío, igual que en SQLite.
+            return self.db.execute('SELECT pg_advisory_xact_lock(416708)')
+        sql = sql.replace('?', '%s')
+        if isinstance(params, dict):
+            sql = re.sub(r':(desde|hasta|proveedor_id)\b', r'%(\1)s', sql)
+        else:
+            params = tuple(int(value) if isinstance(value, bool) else value for value in params)
+        return self.db.execute(sql, params)
+
+    def executescript(self, sql):
+        schema = (sql.replace('id INTEGER PRIMARY KEY,', 'id SERIAL PRIMARY KEY,')
+                  .replace('estado BOOLEAN', 'estado SMALLINT')
+                  .replace('monto_centavos INTEGER', 'monto_centavos BIGINT'))
+        self.execute('BEGIN IMMEDIATE')
+        for statement in schema.split(';'):
+            if statement.strip():
+                self.db.execute(statement)
+
+
 @contextmanager
 def connection():
+    if DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        try:
+            with psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10) as db:
+                yield PostgresConnection(db)
+        except psycopg.IntegrityError as exc:
+            raise HTTPException(409, 'Registro duplicado o vinculado a documentos existentes.') from exc
+        return
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys = ON')
@@ -69,7 +106,8 @@ def initialize(db):
 async def lifespan(app):
     if not ADMIN_USER or not ADMIN_PASSWORD:
         raise RuntimeError('Define ADMIN_USER y ADMIN_PASSWORD antes de iniciar el backend.')
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not DATABASE_URL:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connection() as db:
         initialize(db)
     yield
@@ -212,7 +250,7 @@ def save(table, data, key=None):
             require_row(db, table, key)
             db.execute(f'UPDATE {table} SET ' + ','.join(f'{c}=?' for c in data) + ' WHERE id=?', [*data.values(), key])
         else:
-            key = db.execute(f'INSERT INTO {table} ({",".join(data)}) VALUES ({",".join("?" for _ in data)})', list(data.values())).lastrowid
+            key = db.execute(f'INSERT INTO {table} ({",".join(data)}) VALUES ({",".join("?" for _ in data)}) RETURNING id', list(data.values())).fetchone()['id']
         return record(require_row(db, table, key))
 
 
@@ -287,9 +325,9 @@ def balances(proveedor_id: int | None = None, desde: date | None = None, hasta: 
                    COALESCE(SUM(CASE WHEN d.estado = 1 THEN d.monto_centavos END), 0) pagado_centavos
             FROM proveedores p
             LEFT JOIN documentos d ON d.proveedor_id = p.id
-                AND (:desde IS NULL OR d.fecha_documento >= :desde)
-                AND (:hasta IS NULL OR d.fecha_documento <= :hasta)
-            WHERE :proveedor_id IS NULL OR p.id = :proveedor_id
+                AND (CAST(:desde AS TEXT) IS NULL OR d.fecha_documento >= :desde)
+                AND (CAST(:hasta AS TEXT) IS NULL OR d.fecha_documento <= :hasta)
+            WHERE CAST(:proveedor_id AS INTEGER) IS NULL OR p.id = :proveedor_id
             GROUP BY p.id
             ORDER BY p.nombre, p.id
         ''', params)
@@ -312,7 +350,7 @@ def save_document(body, key=None):
                     raise HTTPException(422, 'Seleccione un proveedor/concepto activo.')
         if old is None:
             data['fecha_registro'] = date.today().isoformat()
-            key = db.execute(f'INSERT INTO documentos ({",".join(data)}) VALUES ({",".join("?" for _ in data)})', list(data.values())).lastrowid
+            key = db.execute(f'INSERT INTO documentos ({",".join(data)}) VALUES ({",".join("?" for _ in data)}) RETURNING id', list(data.values())).fetchone()['id']
         else:
             db.execute('UPDATE documentos SET ' + ','.join(f'{c}=?' for c in data) + ' WHERE id=?', [*data.values(), key])
         return record(require_row(db, 'documentos', key))
@@ -385,7 +423,7 @@ def contabilizar(key: int):
     with connection() as db:
         db.execute('UPDATE envios SET id_asiento=? WHERE documento_id=? AND id_asiento IS NULL',
                    (identifier, key))
-        saved = db.execute('SELECT id_asiento FROM envios WHERE documento_id=?', (key,)).fetchone()[0]
+        saved = db.execute('SELECT id_asiento FROM envios WHERE documento_id=?', (key,)).fetchone()['id_asiento']
         if saved != identifier:
             raise HTTPException(409, 'Contabilidad devolvió dos identificadores para el mismo pago. Conciliar.')
     return {'id_asiento': saved}
