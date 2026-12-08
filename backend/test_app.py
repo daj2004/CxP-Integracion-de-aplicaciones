@@ -54,7 +54,6 @@ def test_balance_payment_filters_and_delete(client):
     assert row['estado'] is False
     assert Decimal(client.get('/api/proveedores').json()[0]['balance']) == Decimal('1250.35')
     assert client.post('/api/documentos', json=body).status_code == 409
-    assert client.delete(f'/api/proveedores/{provider}').status_code == 409
     assert len(client.get('/api/documentos?desde=2026-01-01&hasta=2026-01-01&estado=false').json()) == 1
     assert client.get('/api/documentos?desde=2026-01-02').json() == []
     assert client.get('/api/documentos?desde=2026-02-01&hasta=2026-01-01').status_code == 422
@@ -63,8 +62,12 @@ def test_balance_payment_filters_and_delete(client):
     assert paid.status_code == 200
     assert paid.json()['fecha_registro'] == row['fecha_registro']
     assert client.get('/api/proveedores').json()[0]['balance'] == '0.00'
-    assert client.delete(f'/api/documentos/{row["id"]}').status_code == 204
+    assert client.delete(f'/api/documentos/{row["id"]}').status_code == 409
+    assert client.delete(f'/api/proveedores/{provider}').status_code == 409
+    # Un proveedor sin pagos puede eliminarse junto con sus facturas pendientes.
+    assert client.put(f'/api/documentos/{row["id"]}', json={**body, 'estado': False}).status_code == 200
     assert client.delete(f'/api/proveedores/{provider}').status_code == 204
+    assert client.get('/api/documentos').json() == []
 
 
 def test_invalid_input_and_inactive_supplier(client):
@@ -82,9 +85,18 @@ def test_concepts_and_references(client):
     assert concept.status_code == 201
     key = concept.json()['id']
     assert client.post('/api/conceptos', json={'descripcion':'Servicios'}).status_code == 409
-    assert client.post('/api/documentos', json={**document(supplier(client)), 'concepto_id':key}).status_code == 201
+    body = {**document(supplier(client)), 'concepto_id': key, 'descripcion': 'Material de oficina', 'cantidad': 5}
+    assert client.post('/api/documentos', json={**body, 'cantidad': 0}).status_code == 422
+    created = client.post('/api/documentos', json={**body, 'estado': True})
+    assert created.status_code == 201
+    doc_id = created.json()['id']
+    row = client.get('/api/documentos', params={'q': 'Material de oficina'}).json()[0]
+    assert (row['descripcion'], row['cantidad']) == ('Material de oficina', 5)
     assert client.delete(f'/api/conceptos/{key}').status_code == 409
-    assert client.put(f'/api/conceptos/{key}', json={'descripcion':'Servicios generales','estado':False}).status_code == 200
+    assert client.put(f'/api/documentos/{doc_id}', json=body).status_code == 200
+    assert client.delete(f'/api/conceptos/{key}').status_code == 204
+    assert client.get('/api/documentos').json() == []
+
 
 
 def test_accounting_retry(client, monkeypatch):

@@ -102,6 +102,15 @@ def initialize(db):
     ''')
 
 
+def migrate_documents(db):
+    db.execute('BEGIN IMMEDIATE')
+    columns = {column[0] for column in db.execute('SELECT * FROM documentos WHERE 1=0').description}
+    if 'descripcion' not in columns:
+        db.execute('ALTER TABLE documentos ADD COLUMN descripcion TEXT')
+    if 'cantidad' not in columns:
+        db.execute('ALTER TABLE documentos ADD COLUMN cantidad INTEGER CHECK(cantidad > 0)')
+
+
 @asynccontextmanager
 async def lifespan(app):
     if not ADMIN_USER or not ADMIN_PASSWORD:
@@ -110,6 +119,7 @@ async def lifespan(app):
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connection() as db:
         initialize(db)
+        migrate_documents(db)
     yield
 
 
@@ -176,6 +186,8 @@ class Document(Input):
     numero_documento: str = Field(min_length=1, max_length=50)
     numero_factura: str = Field(min_length=1, max_length=50)
     fecha_documento: date
+    descripcion: str | None = Field(default=None, max_length=500)
+    cantidad: int | None = Field(default=None, gt=0, le=2147483647)
     monto: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     proveedor_id: int = Field(gt=0)
     concepto_id: int | None = Field(default=None, gt=0)
@@ -210,6 +222,8 @@ class DocumentRecord(BaseModel):
     numero_factura: str
     fecha_documento: date
     fecha_registro: date
+    descripcion: str | None = None
+    cantidad: int | None = None
     monto: str
     proveedor_id: int
     proveedor: str
@@ -296,8 +310,8 @@ def documents(proveedor_id: int | None = None, desde: date | None = None, hasta:
             clauses.append(condition)
             params.append(value.isoformat() if isinstance(value, date) else value)
     if q:
-        clauses.append('(d.numero_documento LIKE ? OR d.numero_factura LIKE ? OR p.nombre LIKE ?)')
-        params.extend([f'%{q}%'] * 3)
+        clauses.append('(d.numero_documento LIKE ? OR d.numero_factura LIKE ? OR p.nombre LIKE ? OR d.descripcion LIKE ?)')
+        params.extend([f'%{q}%'] * 4)
     sql = 'SELECT d.*, p.nombre proveedor, c.descripcion concepto FROM documentos d JOIN proveedores p ON p.id=d.proveedor_id LEFT JOIN conceptos c ON c.id=d.concepto_id'
     with connection() as db:
         rows = db.execute(sql + (' WHERE ' + ' AND '.join(clauses) if clauses else '') + ' ORDER BY d.fecha_documento DESC, d.id DESC', params)
@@ -335,7 +349,10 @@ def balances(proveedor_id: int | None = None, desde: date | None = None, hasta: 
 
 
 def save_document(body, key=None):
-    data = body.model_dump(exclude={'monto'})
+    exclude = {'monto'}
+    if key is not None:
+        exclude.update({'descripcion', 'cantidad'} - body.model_fields_set)
+    data = body.model_dump(exclude=exclude)
     data['fecha_documento'] = body.fecha_documento.isoformat()
     data['monto_centavos'] = int(body.monto * 100)
     with connection() as db:
@@ -369,7 +386,16 @@ def update_document(key: int, body: Document):
 @app.delete('/api/{resource}/{key}', status_code=204, dependencies=[Depends(authenticate)])
 def delete(resource: Literal['conceptos', 'proveedores', 'documentos'], key: int):
     with connection() as db:
-        require_row(db, resource, key)
+        db.execute('BEGIN IMMEDIATE')
+        row = require_row(db, resource, key)
+        if resource == 'documentos':
+            if row['estado']:
+                raise HTTPException(409, 'No se puede eliminar una factura pagada.')
+        else:
+            field = 'proveedor_id' if resource == 'proveedores' else 'concepto_id'
+            if db.execute(f'SELECT 1 FROM documentos WHERE {field}=? AND estado=1 LIMIT 1', (key,)).fetchone():
+                raise HTTPException(409, 'El registro tiene facturas pagadas y no se puede eliminar.')
+            db.execute(f'DELETE FROM documentos WHERE {field}=? AND estado=0', (key,))
         db.execute(f'DELETE FROM {resource} WHERE id=?', (key,))
 
 
