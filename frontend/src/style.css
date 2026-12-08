@@ -73,3 +73,6 @@
   .accounting-footer { padding: 16px; }
   .accounting-footer button { width: 100%; }
 }
+
+.document-description { min-width: 135px; max-width: 240px; overflow-wrap: anywhere; }
+.document-quantity { white-space: nowrap; font-variant-numeric: tabular-nums; }
